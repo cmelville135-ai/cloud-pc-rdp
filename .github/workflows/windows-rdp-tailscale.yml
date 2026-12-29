@@ -36,11 +36,27 @@ jobs:
           Set-ItemProperty -Path 'HKLM:\System\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp' -Name "UserAuthentication" -Value 1
           Enable-NetFirewallRule -DisplayGroup "Remote Desktop"
 
-      - name: Connect to Tailscale
-        uses: tailscale/github-action@v2
-        with:
-          authkey: ${{ secrets.TS_AUTHKEY }}
-          hostname: gha-win-rdp
+      - name: Install and connect Tailscale (Windows)
+        shell: pwsh
+        env:
+          TS_AUTHKEY: ${{ secrets.TS_AUTHKEY }}
+        run: |
+          if ([string]::IsNullOrWhiteSpace($env:TS_AUTHKEY)) {
+            throw "TS_AUTHKEY secret is missing."
+          }
+          $msi = "$env:TEMP\tailscale-setup.msi"
+          Invoke-WebRequest -Uri "https://pkgs.tailscale.com/stable/tailscale-setup-latest-amd64.msi" -OutFile $msi
+          Start-Process msiexec.exe -ArgumentList "/i `"$msi`" /quiet /norestart" -Wait
+          $tsExe = "C:\Program Files\Tailscale\tailscale.exe"
+          for ($i = 0; $i -lt 30; $i++) {
+            if (Test-Path $tsExe) { break }
+            Start-Sleep -Seconds 1
+          }
+          if (-not (Test-Path $tsExe)) {
+            throw "Tailscale failed to install."
+          }
+          Start-Sleep -Seconds 3
+          & $tsExe up --authkey="$env:TS_AUTHKEY" --hostname="gha-win-rdp" --unattended
 
       - name: Print connection details
         shell: pwsh
