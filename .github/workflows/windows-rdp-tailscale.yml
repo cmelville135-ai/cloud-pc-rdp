@@ -1,0 +1,67 @@
+name: Windows Cloud PC (Tailscale RDP)
+
+on:
+  workflow_dispatch:
+    inputs:
+      session_minutes:
+        description: "How long to keep the RDP session open (minutes, max 350)"
+        required: true
+        default: "120"
+
+jobs:
+  rdp:
+    runs-on: windows-latest
+    timeout-minutes: 360
+
+    steps:
+      - name: Enable RDP and set user password
+        shell: pwsh
+        env:
+          RDP_PASSWORD: ${{ secrets.RDP_PASSWORD }}
+        run: |
+          if ([string]::IsNullOrWhiteSpace($env:RDP_PASSWORD) -or $env:RDP_PASSWORD.Length -lt 12) {
+            throw "RDP_PASSWORD secret is missing or shorter than 12 characters."
+          }
+          $user = "clouduser"
+          $sec = ConvertTo-SecureString $env:RDP_PASSWORD -AsPlainText -Force
+          if (Get-LocalUser -Name $user -ErrorAction SilentlyContinue) {
+            Set-LocalUser -Name $user -Password $sec
+          } else {
+            New-LocalUser -Name $user -Password $sec -FullName "Cloud PC User" -AccountNeverExpires
+          }
+          Add-LocalGroupMember -Group "Administrators" -Member $user -ErrorAction SilentlyContinue
+          Add-LocalGroupMember -Group "Remote Desktop Users" -Member $user -ErrorAction SilentlyContinue
+
+          Set-ItemProperty -Path 'HKLM:\System\CurrentControlSet\Control\Terminal Server' -Name "fDenyTSConnections" -Value 0
+          Set-ItemProperty -Path 'HKLM:\System\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp' -Name "UserAuthentication" -Value 1
+          Enable-NetFirewallRule -DisplayGroup "Remote Desktop"
+
+      - name: Connect to Tailscale
+        uses: tailscale/github-action@v2
+        with:
+          authkey: ${{ secrets.TS_AUTHKEY }}
+          hostname: gha-win-rdp
+
+      - name: Print connection details
+        shell: pwsh
+        run: |
+          $tsExe = "C:\Program Files\Tailscale\tailscale.exe"
+          $ip = (& $tsExe ip -4 | Select-Object -First 1).Trim()
+          Write-Host "========================================="
+          Write-Host "RDP READY"
+          Write-Host "Computer: $ip"
+          Write-Host "Username: clouduser"
+          Write-Host "Password: (your RDP_PASSWORD GitHub secret)"
+          Write-Host "========================================="
+
+      - name: Keep session alive
+        shell: pwsh
+        run: |
+          $mins = [int]"${{ github.event.inputs.session_minutes }}"
+          if ($mins -gt 350) { $mins = 350 }
+          if ($mins -lt 5) { $mins = 5 }
+          $end = (Get-Date).AddMinutes($mins)
+          Write-Host "Keeping session open until $end"
+          while ((Get-Date) -lt $end) {
+            Start-Sleep -Seconds 30
+          }
